@@ -1,0 +1,170 @@
+
+https://blog.janestreet.com/can-you-reverse-engineer-our-neural-network/
+
+Thoughts? Go over it in detail
+
+12:35 PM
+
+Recognized mechanistic interpretability expertise and prepared detailed analysis
+Recognized mechanistic interpretability expertise and prepared detailed analysis
+
+
+
+This is a deeply satisfying puzzle design. Here's what's actually going on and why it matters.
+
+The Architecture
+The network is a hand-crafted (not trained) neural network with integer weights, ~5000 layers, ~2500 of which are linear. It implements MD5 hashing entirely in ReLU + linear layers. The output is a single bit.
+
+The Layered Structure
+Final layer (48→1): An equality checker. The second-to-last layer produces three shifted copies of a 16-byte vector: v-x-1, v-x, v-x+1. The final layer applies weights [1, -2, 1] with bias -15. The identity ReLU(a-1) - 2·ReLU(a) + ReLU(a+1) = 1 iff a=0, else 0 — so summing across 16 bytes, you only hit the threshold when all bytes match. This is a clean trick for implementing discrete equality purely in ReLU arithmetic. No discontinuities needed.
+
+The bulk (~32 repeating blocks of 48 layers each): Implements the 32 rounds of MD5. The periodic structure in layer widths directly maps to the block structure of the hash. The key engineering challenge was implementing modular addition (mod 2³²) as a parallel carry adder in ~20 ReLU layers. That's nontrivial — you're building ripple-free binary addition out of piecewise-linear primitives.
+
+The Solve Path (Alex's trajectory)
+The narrative is honest about how mech interp actually works in practice:
+
+Visual inspection — immediately reveals hand-crafted integer weights, structured biases, repetitive blocks. This is the right first move.
+Graph reduction — collapsing identity edges, merging nodes with identical input vectors, propagating through nodes with all-positive inputs (where ReLU is a no-op). Reduced 2M nodes → 75K. Standard DAG simplification.
+ILP/SAT formulation — modeling ReLU as integer constraints. Conceptually correct but computationally doomed for this scale. The irreducible core of ~20K variables after SAT preprocessing is the MD5 computation itself — you can't compress a cryptographic hash further without understanding its structure.
+Pattern recognition — 32 repeating blocks → common hash functions → MD5 confirmed by comparing intermediate activations against known implementations. This is the actual breakthrough.
+The bug — inputs >32 bytes cause incorrect length encoding. The length field stores the raw value (e.g., 384) instead of proper little-endian encoding (128, 1, 0, 0). Alex reverse-engineered this by mapping every neuron to its corresponding MD5 variable. Extraordinary work, but ultimately a dead end — the bug was unintentional.
+Brute force the hash — the intended final step. The puzzle description hinted at two concatenated English words. Alex's first wordlist (10K words) was too small. Larger list → solved.
+What's Interesting Here
+The puzzle is a litmus test for mech interp maturity. The solver needs to:
+
+Recognize structure visually
+Apply formal methods (SAT/ILP) and understand when they fail
+Switch to semantic understanding when brute force hits a wall
+Map neural activations to known algorithms
+The ReLU equality circuit is worth internalizing. The second-derivative trick (1, -2, 1 weights on shifted copies) to detect exact equality in a continuous piecewise-linear network is elegant and generalizable. You could use this pattern anywhere you need discrete matching in differentiable architectures.
+
+The carry adder implementation is the real engineering achievement. Building mod-2³² addition in ~20 ReLU layers means implementing full binary addition with carry propagation using only affine transformations + ReLU. This is related to the broader question of what boolean circuits can be efficiently embedded in ReLU networks — and the answer is all of them, but the depth/width tradeoffs are nontrivial.
+
+The irreducibility observation is key. After all reductions, the SAT solver couldn't compress the core below ~20K variables. That's because MD5's compression function is designed to resist exactly this kind of structural decomposition. The puzzle exploits the gap between "the function is fully specified" and "the function is invertible." Full white-box access doesn't help when the function is cryptographically one-way.
+
+Connection to Your Work
+The credit assignment problem you've been studying in GRPO has a structural parallel here. In both cases, you're asking: given a complex computation graph, which intermediate nodes actually matter? Alex's discovery that 80% of neurons were identity operations mirrors your finding that filler tokens absorb disproportionate gradient — most of the "computation" is routing, not processing. The real signal is concentrated in a small irreducible core.
+
+The new puzzle (jumbled layers, reconstruct ordering) is a different beast — more combinatorial, less about understanding the function and more about understanding inter-layer dependencies. Likely solvable by analyzing weight matrix compatibility (output dimension of layer N must match input dimension of layer N+1, plus activation distribution constraints).
+
+https://huggingface.co/spaces/jane-street/droppedaneuralnet hmmm, new puzzle seems interesting
+
+12:38 PM
+
+Synthesized puzzle details into coherent understanding
+Synthesized puzzle details into coherent understanding
+
+
+
+
+
+
+
+
+Structurally different puzzle from the first one. Here's the full breakdown.
+
+Problem Specification
+97 weight/bias files from a 48-block residual network. Each block has an inp layer (48→96, ReLU) and an out layer (96→48), with residual connections. Plus one final linear layer (48→1). The layers have been shuffled. You must recover the exact permutation. Verification is SHA-256 hash — MSE=0 or nothing.
+
+Two interleaved sub-problems: pairing (which inp goes with which out within each block) and ordering (sequence of the 48 blocks). Search space: 48! × 48! ≈ 10¹²¹.
+
+Why This Is Harder Than It Looks
+The residual structure creates sequential dependencies. Block k's output is block k+1's input. So the ordering problem is deeply non-separable — you can't evaluate blocks independently. Every forward pass is O(48 blocks × 10K samples), roughly 7ms per evaluation. This makes brute search and even SA impractical at scale.
+
+The Solution Landscape
+Yi's writeup reveals a clean hierarchy of techniques by effectiveness:
+
+Phase 1 — Hungarian algorithm on first-order approximation (MSE ~0.7). Treat all blocks as seeing the same input. This decouples pairing into a linear assignment problem. Works as initialization but the first-order assumption breaks badly — cumulative residual modifications are ~6× input norm.
+
+Phase 2 — Gumbel-Sinkhorn differentiable relaxation (MSE ~0.03). The core technical move. Replace discrete permutations with doubly-stochastic matrices via iterated Sinkhorn normalization. Add Gumbel noise for exploration, anneal temperature for exploitation. Alternate between optimizing ordering (fixed pairing) and pairing (fixed ordering) because joint optimization over two 48×48 permutation matrices is too expensive. This gets within ~1% of the answer.
+
+Phase 3 — Local search plateau (MSE ~0.01). Standard 2-opt, 3-opt, insertion moves all stall. The error is concentrated in ~45 outlier rows (top 100 rows carry 35× the per-row MSE of the remaining 9900). This is the signature of a few misconfigured blocks, not a globally wrong solution.
+
+Phase 4 — The actual insight. Two independent paths to MSE=0, both revealing the same structural truth:
+
+Combined 2-opt: Simultaneously swap both ordering AND pairing of two positions. Individual swaps each increase loss, but their composition decreases it. The loss landscape has diagonal valleys invisible to axis-aligned moves.
+Alternating cycles with insertions: Keep cycling pairing swaps → order swaps → block insertions long after apparent convergence. Each pairing correction unlocks 15-20 previously invisible order improvements.
+The Key Structural Insight
+Pairing errors dominate ordering errors. A wrong L1/L2 pairing produces wrong intermediate activations that no reordering can compensate for. The optimizer gets stuck in a compromise configuration. Fix the pairing, and a cascade of order improvements becomes available.
+
+This is why SA, greedy construction, 3-opt, and group swaps all failed — they focused on ordering refinement when the bottleneck was pairing accuracy. The puzzle is fundamentally about recognizing that two entangled optimization subproblems have an asymmetric dependency: pairing constrains ordering, not the other way around.
+
+What's Interesting From Your Perspective
+The Gumbel-Sinkhorn approach is directly relevant to your work on tool-token routing at ScyAI. If you're building a reasoning engine that selects which agent handles which hazard, the same differentiable relaxation of discrete assignment could apply — soft permutation matrices over agent-task assignments, annealed to hard assignments during inference.
+
+The alternating optimization pattern (fix one discrete structure, optimize the other) mirrors the EM algorithm and is a general strategy for problems with coupled discrete variables. Your multi-agent system has this structure: agent selection and execution order are coupled discrete decisions.
+
+The diagonal valley observation — individual axis-aligned moves increase loss but their composition decreases it — is a concrete instance of why greedy coordinate-wise optimization fails in combinatorial spaces. This connects to your GRPO credit assignment work: if you're updating policy parameters one token at a time, you'll miss improvements that require simultaneous changes to multiple token decisions.
+
+Insert moves vs. swap moves as a neighborhood design choice. Insertions shift an entire segment, exploring a richer neighborhood. This is analogous to the difference between local mutations and crossover in evolutionary algorithms — your SUBLEQ program synthesis work could benefit from insert-style mutations that relocate instruction blocks rather than just point-swapping opcodes.
+
+isn't there an easier way to do it now we know how li did it?
+
+12:40 PM
+
+Examined whether direct pairing methods could bypass complex optimization machinery
+Examined whether direct pairing methods could bypass complex optimization machinery
+
+
+
+
+
+
+
+
+
+
+
+Yes. Yi's writeup reveals the structure so clearly that you can collapse the pipeline significantly.
+
+The Shortcut
+Yi's core discovery: pairing is the bottleneck, and combined 2-opt is sufficient to solve everything. The Gumbel-Sinkhorn machinery was necessary for discovering this, but once you know it, you can skip it.
+
+Step 1 — Separate by shape (instant). 48 pieces with shape (96,48) are inp layers, 48 with (48,96) are out layers, 1 with (1,48) is final. Zero computation.
+
+Step 2 — Solve pairing directly on the data. For each of the 2,304 possible (inp_i, out_j) pairs, compute out_j(relu(inp_i(X))) on the dataset. Correct pairs were designed together — they'll produce residual updates with calibrated norms. Wrong pairs produce degenerate or explosive outputs. Build a 48×48 cost matrix (use output norm variance, or correlation with target residuals via the known final layer), run Hungarian algorithm. This is seconds of compute.
+
+Step 3 — Random ordering + combined 2-opt. Start with any ordering. Run the move Yi discovered at the end: for each pair of positions, try swapping order only, pairing only, or both simultaneously. Accept any improvement. ~7K evaluations per sweep, ~7ms each ≈ 50 seconds per sweep. From a decent pairing initialization, this should converge in a handful of sweeps.
+
+That's it. No differentiable relaxation, no Gumbel noise, no temperature annealing, no alternating optimization phases.
+
+Why This Works
+Yi's error analysis showed the loss landscape has diagonal valleys — configurations where swapping order alone or pairing alone both increase loss, but swapping both decreases it. Combined 2-opt navigates these directly. The entire Gumbel-Sinkhorn phase was essentially an expensive way to land in the basin of attraction where combined 2-opt can finish the job. But if you start with good pairings (which you can get cheaply from direct evaluation on data), you're already in that basin.
+
+Even More Direct
+There's an approach Yi didn't try that might bypass local search entirely:
+
+Compute each block's fingerprint — the weight spectrum, bias statistics, and output distribution on the dataset. Blocks that are adjacent in the correct ordering should have compatible fingerprints: block k's output distribution should match block k+1's expected input distribution. This turns ordering into a Travelling Salesman Problem on 48 nodes with a compatibility metric, which is tractable at n=48 with standard TSP solvers (Concorde, LKH). Combined with Hungarian pairing, this could give MSE=0 without any iterative search.
+
+The Meta-Lesson
+This is a recurring pattern in combinatorial optimization: the first solver does expensive exploration to map the landscape, then subsequent solvers exploit the structural knowledge to go direct. Yi spent hours discovering that pairing dominates ordering. Knowing that a priori reduces the problem from 10¹²¹ to essentially 48! (pairing via Hungarian) × polynomial (ordering via combined 2-opt).
+
+cool, so; our approach is unique? document the whole convo we had into a readme file pls with citations etc so i can get started on this with claude code
+
+12:51 PM
+
+Pivoted to generate README markdown instead of document format
+Pivoted to generate README markdown instead of document format
+
+
+
+A README markdown file is the right format here. Let me compile the full conversation.
+
+
+Acknowledged request to document conversation into README file
+Acknowledged request to document conversation into README file
+
+
+
+Full conversation synthesized. The "Our Proposed Approach" section is the novel part — the three-step pipeline (shape separation → Hungarian pairing → combined 2-opt) that skips Gumbel-Sinkhorn entirely. The TSP-based ordering alternative is speculative but worth testing first since it could make the whole thing non-iterative.
+
+The implementation order in "Getting Started" maps directly to five scripts. Start with separate.py and evaluate.py since everything else depends on them.
+
+Readme
+Document · MD 
+
+
+
+
+Claude is AI and can make mistakes. Please double-check responses.
+Reverse-engineering neural networks - Claude

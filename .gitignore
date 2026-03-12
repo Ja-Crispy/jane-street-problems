@@ -1,0 +1,19 @@
+# Large data files
+feb-2026/historical_data.csv
+
+# Claude Code session data
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
